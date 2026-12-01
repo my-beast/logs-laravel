@@ -132,6 +132,64 @@ final class ShipTest extends TestCase
         $this->assertSame(['kept'], array_column($this->spooled(), 'message'));
     }
 
+    public function test_an_answer_that_is_not_the_service_s_takes_nothing(): void
+    {
+        $answer = null;
+        $followed = [];
+        Http::fake(['logs.example.test/*' => function (Request $request, array $options) use (&$answer, &$followed) {
+            $followed[] = $options['allow_redirects'] ?? 'followed';
+
+            return $answer();
+        }]);
+
+        Log::info('kept');
+
+        foreach ([
+            // A gate in front of the service sends a stranger elsewhere; where that leads answers 200 to anything.
+            'a redirect' => [fn () => Http::response('', 302, ['Location' => 'https://elsewhere.example.test/']), 'was not the service\'s (302'],
+            // A page that answers in the service's stead: a captive portal, a host's "moved" page.
+            'a page in its stead' => [fn () => Http::response('<html>Welcome</html>', 200, ['Content-Type' => 'text/html']), 'was not the service\'s (200 text/html'],
+            // JSON of some other thing.
+            'a yes of something else' => [fn () => Http::response(['status' => 'ok'], 200), 'did not say what it took'],
+        ] as $case => [$answer, $why]) {
+            $this->artisan('mybeast:logs-ship')->expectsOutputToContain($why)->assertFailed();
+            $this->assertSame(['kept'], array_column($this->spooled(), 'message'), "The line was lost to {$case}.");
+        }
+
+        $this->assertSame([], glob($this->spool.'/failed/*.ndjson'));
+
+        // The service itself answers: the line goes, once.
+        $answer = fn () => Http::response(['accepted' => 1, 'duplicates' => 0, 'refused' => []], 202);
+        $this->artisan('mybeast:logs-ship')->expectsOutputToContain('Sent 1 line(s).')->assertSuccessful();
+        $this->assertSame([], $this->spooled());
+        $this->assertSame([false, false, false, false], $followed, 'A redirect is never followed: where it leads is not the service.');
+    }
+
+    public function test_a_refusal_that_is_not_the_service_s_sets_nothing_aside(): void
+    {
+        // The door refuses a body whole in JSON (422). A page with such a status is something in front of it: a
+        // proxy's own "400 Bad Request" (plain HTTP sent to an HTTPS port), a firewall's 422. The lines are fine.
+        $answers = [
+            Http::response('<html><h1>400 Bad Request</h1>The plain HTTP request was sent to HTTPS port</html>', 400, ['Content-Type' => 'text/html']),
+            Http::response('<html>Unprocessable</html>', 422, ['Content-Type' => 'text/html']),
+            Http::response(['accepted' => 1, 'duplicates' => 0, 'refused' => []], 202),
+        ];
+        Http::fake(['logs.example.test/*' => function () use (&$answers) {
+            return array_shift($answers);
+        }]);
+
+        Log::info('kept');
+
+        foreach ([400, 422] as $status) {
+            $this->artisan('mybeast:logs-ship')->expectsOutputToContain("was not the service's ({$status}")->assertFailed();
+            $this->assertSame(['kept'], array_column($this->spooled(), 'message'), "A page with a {$status} set the line aside.");
+            $this->assertSame([], glob($this->spool.'/failed/*.ndjson'));
+        }
+
+        $this->artisan('mybeast:logs-ship')->expectsOutputToContain('Sent 1 line(s).')->assertSuccessful();
+        $this->assertSame([], $this->spooled());
+    }
+
     public function test_too_big_goes_again_in_halves(): void
     {
         $sizes = [];
@@ -140,6 +198,26 @@ final class ShipTest extends TestCase
 
             return $count > 100
                 ? Http::response(['message' => 'Too many lines in one upload'], 413)
+                : Http::response(['accepted' => $count, 'duplicates' => 0, 'refused' => []], 202);
+        }]);
+
+        for ($i = 0; $i < 300; $i++) {
+            Log::info("line {$i}");
+        }
+
+        $this->artisan('mybeast:logs-ship')->expectsOutputToContain('Sent 300 line(s).')->assertSuccessful();
+        $this->assertSame([300, 150, 75, 75, 75, 75], $sizes);
+    }
+
+    public function test_a_web_server_s_own_too_big_is_halved_too(): void
+    {
+        // The limit of the web server in front of the service is a limit all the same, in a page of its own words.
+        $sizes = [];
+        Http::fake(['logs.example.test/*' => function (Request $request) use (&$sizes) {
+            $sizes[] = $count = count(self::sentLines($request));
+
+            return $count > 100
+                ? Http::response('<html><h1>413 Request Entity Too Large</h1></html>', 413, ['Content-Type' => 'text/html'])
                 : Http::response(['accepted' => $count, 'duplicates' => 0, 'refused' => []], 202);
         }]);
 

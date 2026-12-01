@@ -43,8 +43,11 @@ A channel of its own name: `'payments' => ['driver' => 'mybeast', 'name' => 'pay
    scheduler (`mybeast:logs-ship`). Batches of 500, gzip, oldest first. A batch leaves the spool only once the
    service said it has it.
 3. **While the service is away** the lines wait, in order, and go when it is back - none lost, none twice (each line
-   carries an id the service stores once). The spool may grow to `spool_max_mb` (100 MB); past that new lines are not
-   kept until there is room, and a line then says from when to when. `mybeast:logs-status` shows what waits.
+   carries an id the service stores once). They wait too when something else answers in its place: a redirect is
+   never followed, and a page (a gate in front of the service, a captive portal, a proxy's own error) neither takes
+   lines nor sets them aside - only My Beast's own answer does. The spool may grow to `spool_max_mb` (100 MB); past
+   that new lines are not kept until there is room, and a line then says from when to when. `mybeast:logs-status`
+   shows what waits.
 4. **Past the project's monthly limit** (its package's) the service refuses the rest of the month's lines as
    `monthly-limit`. They are dropped, and the log says so once a month, and once when the service takes lines again.
 

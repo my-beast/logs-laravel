@@ -11,9 +11,10 @@ use Throwable;
 
 /**
  * Sends the spool to the service, oldest first, a batch at a time; a batch leaves the spool only once the service
- * answered yes. The scheduler runs it every few seconds (mybeast:logs-ship); right after a response or a job the
- * process that wrote lines runs a short round too - at most every 2 seconds per server, and not while the service is
- * failing (then the scheduler alone keeps trying, so no request ever waits on a service that is away).
+ * itself answered yes - never on the word of something in front of it (a redirect, a page: ServiceClient). The
+ * scheduler runs it every few seconds (mybeast:logs-ship); right after a response or a job the process that wrote
+ * lines runs a short round too - at most every 2 seconds per server, and not while the service is failing (then the
+ * scheduler alone keeps trying, so no request ever waits on a service that is away).
  *
  * What the service will never take is not retried for ever: lines it refuses one by one are dropped with a warning;
  * a body it refuses whole (422) is set aside in failed/. A batch that is too big (413) goes again in halves. Lines
