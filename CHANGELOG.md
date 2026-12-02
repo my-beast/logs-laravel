@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.1 - unreleased
+## 0.1.1 - 2026-12-02
 
 - **Only My Beast's own answer takes lines or sets them aside.** A redirect is never followed, and an answer that is
   not the service's - a page of something in front of it: a gate, a captive portal, a host's "moved" page, a proxy's
