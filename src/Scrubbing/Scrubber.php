@@ -13,6 +13,9 @@ use Closure;
  * errors/laravel's).
  *
  * A host adds its own: config('mybeast-logs.scrub') patterns, and Logs::scrubUsing(fn (string $text): string => …).
+ *
+ * A UUID is an id, nobody's: none of these patterns takes a part of one, though its digits may look like a phone
+ * number. The host's own patterns and rules may still take a whole one.
  */
 final class Scrubber
 {
@@ -29,6 +32,8 @@ final class Scrubber
         // Phone numbers: +358 40 123 4567, 040-1234567. A leading + or 0 is required, so "134217728 bytes" survives.
         '/(?<![\w+])(?:\+\d{1,3}[\s-]?\d{1,3}|0\d{1,3})[\s-]?\d{3}[\s-]?\d{3,4}(?!\w)/' => '[phone]',
     ];
+
+    private const UUID = '/(?<![0-9a-f])[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}(?![0-9a-f])/i';
 
     /** A key naming one of these (any case, - or _) keeps no value at all, whatever it holds. */
     private const SECRET_KEYS = ['password', 'passwd', 'secret', 'token', 'api_key', 'apikey', 'authorization', 'cookie', 'private_key', 'card_number', 'cvv', 'cvc'];
@@ -60,7 +65,13 @@ final class Scrubber
 
     public static function text(string $text): string
     {
-        foreach ([...self::PATTERNS, ...self::$patterns] as $pattern => $replacement) {
+        $ids = preg_match(self::UUID, $text) === 1;
+
+        foreach (self::PATTERNS as $pattern => $replacement) {
+            $text = $ids ? self::sparingIds($pattern, $replacement, $text) : (string) preg_replace($pattern, $replacement, $text);
+        }
+
+        foreach (self::$patterns as $pattern => $replacement) {
             $text = (string) preg_replace($pattern, $replacement, $text);
         }
 
@@ -82,5 +93,37 @@ final class Scrubber
         }
 
         return false;
+    }
+
+    /**
+     * One pattern's matches replaced, but a match wholly inside a UUID stays: a random uuid whose first group is a 0
+     * and seven digits (1 in 430) read as a phone number. A match that only begins or ends in one - an e-mail made of
+     * a uuid, a bearer token - still goes.
+     */
+    private static function sparingIds(string $pattern, string $replacement, string $text): string
+    {
+        // As preg_replace: a pattern that fails on a text leaves nothing of it.
+        if (preg_match_all($pattern, $text, $matches, PREG_OFFSET_CAPTURE) === false) {
+            return '';
+        }
+
+        preg_match_all(self::UUID, $text, $ids, PREG_OFFSET_CAPTURE);
+        $scrubbed = '';
+        $from = 0;
+
+        foreach ($matches[0] as [$found, $at]) {
+            $end = $at + strlen($found);
+
+            foreach ($ids[0] as [$id, $start]) {
+                if ($at >= $start && $end <= $start + strlen($id)) {
+                    continue 2;
+                }
+            }
+
+            $scrubbed .= substr($text, $from, $at - $from).$replacement;
+            $from = $end;
+        }
+
+        return $scrubbed.substr($text, $from);
     }
 }

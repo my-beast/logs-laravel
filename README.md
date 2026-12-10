@@ -56,8 +56,8 @@ A channel of its own name: `'payments' => ['driver' => 'mybeast', 'name' => 'pay
 Before anything leaves: e-mail addresses, IBANs, Finnish personal identity codes, phone numbers, bearer tokens and long
 secrets, in the message and in every string of the context; a value under a secret-looking key (`password`, `token`,
 `secret`, `api_key`, `authorization`, `cookie`, `card_number`, …) goes whole; a model in the context is its class and
-key only, never its attributes; an exception is its class, message, place and trace. The service scrubs again on
-arrival. Your own rules:
+key only, never its attributes; an exception is its class, message, place and trace. A UUID stays whole, though its
+digits may look like a phone number. The service scrubs again on arrival. Your own rules:
 
 ```php
 // config/mybeast-logs.php (php artisan vendor:publish --tag=mybeast-logs-config)

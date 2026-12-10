@@ -7,6 +7,7 @@ namespace MyBeast\Logs\Laravel\Tests;
 use Illuminate\Database\Eloquent\Model;
 use Illuminate\Support\Facades\Log;
 use MyBeast\Logs\Laravel\Facades\Logs;
+use MyBeast\Logs\Laravel\Scrubbing\Scrubber;
 use RuntimeException;
 
 /** Personal data never leaves the app: what the spool keeps is already scrubbed. */
@@ -48,6 +49,31 @@ final class ScrubTest extends TestCase
 
         [$line] = $this->spooled();
         $this->assertSame(['[name] paid', ['who' => '[name]']], [$line['message'], $line['context']]);
+    }
+
+    public function test_a_uuid_is_left_whole_though_its_digits_look_like_a_phone_number(): void
+    {
+        // A 0 and seven digits first, as 1 random uuid in 430 begins: the phone rule took them, and the id was lost. Two
+        // capitals and two digits at the end of an upper-case one read as an IBAN. What is not an id still goes.
+        Log::info('Job 09615846-f2c2-49c4-9357-3dafe5f4bcee failed; call 040-1234567', [
+            'device' => '1B4E28BA-2FA1-11D2-883F-AB12CDEF3456',
+            'to' => '09615846-f2c2-49c4-9357-3dafe5f4bcee@example.com',
+            'auth' => 'Bearer 09615846-f2c2-49c4-9357-3dafe5f4bcee',
+        ]);
+
+        [$line] = $this->spooled();
+        $this->assertSame('Job 09615846-f2c2-49c4-9357-3dafe5f4bcee failed; call [phone]', $line['message']);
+        $this->assertSame(['device' => '1B4E28BA-2FA1-11D2-883F-AB12CDEF3456', 'to' => '[email]', 'auth' => 'Bearer [token]'], $line['context']);
+    }
+
+    public function test_the_hosts_own_pattern_may_still_take_a_whole_uuid(): void
+    {
+        Scrubber::usePatterns(['/\b[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\b/' => '[order]']);
+
+        Log::info('Order 09615846-f2c2-49c4-9357-3dafe5f4bcee failed');
+
+        [$line] = $this->spooled();
+        $this->assertSame('Order [order] failed', $line['message']);
     }
 
     public function test_a_model_is_its_class_and_key_never_its_attributes(): void

@@ -1,5 +1,13 @@
 # Changelog
 
+## Unreleased
+
+- **A UUID stays whole.** No pattern of the SDK takes a part of one now, in a line's message or its context. A random
+  one whose first group is a 0 and seven digits (1 in 430) left as `[phone]-f2c2-…`, and an upper-case one whose last
+  group begins with two letters A-F and two digits (1 in 18) as `…-[iban]`. An e-mail address or a bearer token made
+  of one still goes, and your own patterns (`mybeast-logs.scrub`) and rules (`Logs::scrubUsing`) see the UUID whole:
+  they may still take it.
+
 ## 0.1.1 - 2026-12-02
 
 - **Only My Beast's own answer takes lines or sets them aside.** A redirect is never followed, and an answer that is
