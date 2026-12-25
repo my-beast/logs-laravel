@@ -39,15 +39,16 @@ A channel of its own name: `'payments' => ['driver' => 'mybeast', 'name' => 'pay
 1. **Written to a spool on this server** (`storage/app/private/mybeast-logs`): one append to a journal file - no
    network, no database. A request waits for nothing else.
 2. **Sent from there:** right after the response has gone out (PHP-FPM has answered), at most every 2 seconds per
-   server and never while the service is failing; after each queue job; and every `ship_every_seconds` by the
-   scheduler (`mybeast:logs-ship`). Batches of 500, gzip, oldest first. A batch leaves the spool only once the
-   service said it has it.
+   server; after each queue job; and every `ship_every_seconds` by the scheduler (`mybeast:logs-ship`). While the
+   service is failing, a request or a job tries only when nobody has for 90 seconds: with the scheduler running none
+   waits for a service that is away, and without it the lines still go once it is back. Batches of 500, gzip, oldest
+   first. A batch leaves the spool only once the service said it has it.
 3. **While the service is away** the lines wait, in order, and go when it is back - none lost, none twice (each line
    carries an id the service stores once). They wait too when something else answers in its place: a redirect is
    never followed, and a page (a gate in front of the service, a captive portal, a proxy's own error) neither takes
-   lines nor sets them aside - only My Beast's own answer does. The spool may grow to `spool_max_mb` (100 MB); past
-   that new lines are not kept until there is room, and a line then says from when to when. `mybeast:logs-status`
-   shows what waits.
+   lines nor sets them aside - only My Beast's own answer does. The spool may grow to `spool_max_mb` (100 MB), whether
+   the scheduler runs or not; past that new lines are not kept until there is room, and a line then says from when to
+   when. `mybeast:logs-status` shows what waits.
 4. **Past the project's monthly limit** (its package's) the service refuses the rest of the month's lines as
    `monthly-limit`. They are dropped, and the log says so once a month, and once when the service takes lines again.
 

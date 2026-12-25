@@ -14,11 +14,14 @@ use Closure;
  *
  * Locks: a writer holds rotate.lock shared while it appends (and the journal itself exclusive), the shipper holds it
  * exclusive for the moment it moves the journal - so no line lands in a file that is being sent. ship.lock lets one
- * shipper work at a time; a second one goes away at once.
+ * shipper work at a time; a second one goes away at once. Who closes a full spool holds it too.
  */
 final class Spool
 {
     private const JOURNAL = 'current.ndjson';
+
+    /** How often a process that writes looks at the cap itself: with its first line, and with every so many. */
+    private const LOOK_EVERY_LINES = 100;
 
     /** @var resource|null kept open for the life of the process: one open less per line */
     private $rotateLock = null;
@@ -60,18 +63,22 @@ final class Spool
 
         $this->appended++;
 
+        // The shipper looks at the cap with every round. Where none comes (no scheduler, one command that runs for
+        // weeks) the writers have to: a cap that only a sender keeps is none.
+        if ($this->appended % self::LOOK_EVERY_LINES === 1 && $this->over()) {
+            $this->exclusively(fn () => $this->over() && $this->close());
+        }
+
         return true;
     }
 
-    /** Lines this process has written since it last sent. */
-    public function appended(): int
+    /** Whether a round has something to do: lines wait, whoever wrote them, or the spool is closed. */
+    public function waits(): bool
     {
-        return $this->appended;
-    }
+        $journal = $this->directory.'/'.self::JOURNAL;
+        clearstatcache(true, $journal);
 
-    public function forgetAppended(): void
-    {
-        $this->appended = 0;
+        return is_file($journal) || $this->readyFiles() !== [] || $this->full();
     }
 
     /**
@@ -99,11 +106,22 @@ final class Spool
         }
 
         try {
+            @touch($this->directory.'/ship.lock');
+
             return $work();
         } finally {
             flock($lock, LOCK_UN);
             fclose($lock);
         }
+    }
+
+    /** When ship.lock was last taken (unix seconds, 0: never), by the file's own time: a full disk still keeps that. */
+    public function lockedAt(): int
+    {
+        $lock = $this->directory.'/ship.lock';
+        clearstatcache(true, $lock);
+
+        return (int) @filemtime($lock);
     }
 
     /** Under ship.lock: the journal moves aside to be sent - only once nothing older waits, so the files stay few. */
@@ -215,8 +233,9 @@ final class Spool
             $bytes += (int) filesize($journal);
         }
 
+        // A writer looks here without ship.lock: a file may be sent and gone between its name and its size.
         foreach ($this->readyFiles() as $file) {
-            $bytes += max(0, (int) filesize($file) - $this->offset($file));
+            $bytes += max(0, (int) @filesize($file) - $this->offset($file));
         }
 
         return $bytes;
@@ -230,7 +249,7 @@ final class Spool
         return is_file($flag);
     }
 
-    /** Since when it is full (written by the shipper when it found it over the cap), or null. */
+    /** Since when it is full (written by whoever found it over the cap: the shipper, or a process that writes), or null. */
     public function fullSince(): ?int
     {
         $since = $this->full() ? @file_get_contents($this->directory.'/.full') : false;
@@ -244,11 +263,11 @@ final class Spool
      */
     public function checkCap(): ?int
     {
-        $over = $this->waitingBytes() >= $this->maxBytes;
+        $over = $this->over();
         $since = $this->fullSince();
 
         if ($over && $since === null) {
-            @file_put_contents($this->directory.'/.full', (string) time());
+            $this->close();
         }
 
         if (! $over && $since !== null) {
@@ -258,6 +277,20 @@ final class Spool
         }
 
         return null;
+    }
+
+    private function over(): bool
+    {
+        return $this->waitingBytes() >= $this->maxBytes;
+    }
+
+    /**
+     * No more lines from now on. Only under ship.lock: while a round sends, a file moves, shrinks and goes between two
+     * looks at it, and lines that left long ago are counted once more. Whoever holds the lock looks for itself.
+     */
+    private function close(): bool
+    {
+        return @file_put_contents($this->directory.'/.full', (string) time()) !== false;
     }
 
     /** @return array<string, mixed> the shipper's notes: when it last tried, since when it fails and why */

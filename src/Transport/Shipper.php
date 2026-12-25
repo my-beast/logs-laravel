@@ -12,9 +12,10 @@ use Throwable;
 /**
  * Sends the spool to the service, oldest first, a batch at a time; a batch leaves the spool only once the service
  * itself answered yes - never on the word of something in front of it (a redirect, a page: ServiceClient). The
- * scheduler runs it every few seconds (mybeast:logs-ship); right after a response or a job the process that wrote
- * lines runs a short round too - at most every 2 seconds per server, and not while the service is failing (then the
- * scheduler alone keeps trying, so no request ever waits on a service that is away).
+ * scheduler runs it every few seconds (mybeast:logs-ship); right after a response or a job its process runs a short
+ * round too when lines wait, at most every 2 seconds per server. While the service is failing such a round comes only
+ * when nobody has tried for 90 seconds: where the scheduler runs that is never, so no request waits on a service that
+ * is away, and where none runs a request now and then finds out that it is back.
  *
  * What the service will never take is not retried for ever: lines it refuses one by one are dropped with a warning;
  * a body it refuses whole (422) is set aside in failed/. A batch that is too big (413) goes again in halves. Lines
@@ -23,6 +24,9 @@ use Throwable;
 final readonly class Shipper
 {
     private const SOON_EVERY_SECONDS = 2;
+
+    /** While the service is failing: how long nobody has tried before a request does. The slowest scheduler comes every 60. */
+    private const AGAIN_AFTER_SECONDS = 90;
 
     private const MAX_BATCH_BYTES = 4 * 1024 * 1024;
 
@@ -39,16 +43,24 @@ final readonly class Shipper
         return $this->client !== null;
     }
 
-    /** After a response or a job, in the process that wrote lines: a short round, when one is due. */
+    /**
+     * After a response, a job or a command: a short round, when one is due. Whoever wrote the lines - where no scheduler
+     * runs, the last ones of a quiet app would wait for its next line otherwise, and a full spool takes none at all.
+     */
     public function shipSoon(): void
     {
-        if ($this->client === null || $this->spool->appended() === 0) {
+        if ($this->client === null || ! $this->spool->waits()) {
             return;
         }
 
         $state = $this->spool->state();
+        $lastTry = (int) ($state['last_try'] ?? $this->spool->lockedAt());
+        // A round without a note of it: a full disk keeps none, so nobody knows whether the service takes lines.
+        $unknown = $state === [] && $lastTry > 0;
+        $wait = $unknown || isset($state['failing_since']) ? self::AGAIN_AFTER_SECONDS : self::SOON_EVERY_SECONDS;
 
-        if (isset($state['failing_since']) || (int) ($state['last_try'] ?? 0) > time() - self::SOON_EVERY_SECONDS) {
+        // The distance, not the order: once a clock is set back, the last try lies in the future.
+        if (abs(time() - $lastTry) < $wait) {
             return;
         }
 
@@ -67,7 +79,6 @@ final readonly class Shipper
             $state = $this->spool->state();
             $state['last_try'] = time();
             $this->spool->saveState($state);
-            $this->spool->forgetAppended();
 
             $sent = 0;
             $refused = 0;
@@ -118,6 +129,9 @@ final readonly class Shipper
                 $sent += $answer['accepted'] + $answer['duplicates'];
                 $refused += count($answer['refused']);
                 $read['end'] ? $this->spool->done($file) : $this->spool->advance($file, $read['offset']);
+
+                // A round may take minutes: with a batch gone there is room again, and nobody else can close the spool.
+                $this->cap();
             }
 
             $this->remember($error, $sent);
@@ -131,6 +145,8 @@ final readonly class Shipper
     private function remember(?string $error, int $sent): void
     {
         $state = $this->spool->state();
+        // Again, now that it is over: a long round that ends in a failure was a try until this moment.
+        $state['last_try'] = time();
 
         if ($error !== null && ! isset($state['failing_since'])) {
             Log::warning('My Beast logs: lines wait in the spool, the service did not take them', ['reason' => $error]);

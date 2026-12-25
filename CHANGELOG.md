@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- **Lines go again without a scheduler.** Where Laravel's scheduler doesn't run, one failed call stopped the sending
+  for good: the short round after a response or a job never tried again while the service had failed, and only
+  `mybeast:logs-ship` could find out that it was back. Now such a round tries when nobody has for 90 seconds (a call
+  takes 2 seconds at most), and what waits goes, oldest first - also when that request or job wrote no line of its own:
+  a quiet app's last lines no longer wait for its next one. Where the scheduler runs, its rounds come first, and no
+  request waits for a service that is away.
+- **The spool keeps to `spool_max_mb` whoever sends.** Only a round of sending looked at its size, so without a scheduler
+  the files grew without a bound after such a failure, and could fill the disk. Now a process that writes lines looks
+  too, a full spool goes out without a scheduler as well, and it takes new lines again as soon as a batch has made room,
+  not at the end of a long round. **If more waits on your server than `spool_max_mb`** (`mybeast:logs-status` says how
+  much), new lines aren't kept until the old ones have gone: run `mybeast:logs-ship` after the update until nothing
+  waits.
 - **A UUID stays whole.** No pattern of the SDK takes a part of one now, in a line's message or its context. A random
   one whose first group is a 0 and seven digits (1 in 430) left as `[phone]-f2c2-…`, and an upper-case one whose last
   group begins with two letters A-F and two digits (1 in 18) as `…-[iban]`. An e-mail address or a bearer token made

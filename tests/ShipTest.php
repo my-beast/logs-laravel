@@ -335,6 +335,301 @@ final class ShipTest extends TestCase
         $this->assertStringContainsString('the spool was full from', $last[0]['message']);
     }
 
+    public function test_without_a_scheduler_the_lines_go_again_once_the_service_is_back(): void
+    {
+        [$up, $calls, $stored] = [false, 0, []];
+        Http::fake(['logs.example.test/*' => function (Request $request) use (&$up, &$calls, &$stored) {
+            $calls++;
+
+            if (! $up) {
+                throw new ConnectionException('Connection refused');
+            }
+
+            $stored = [...$stored, ...array_column($lines = self::sentLines($request), 'message')];
+
+            return Http::response(['accepted' => count($lines), 'duplicates' => 0, 'refused' => []], 202);
+        }]);
+        $channel = Log::channel('mybeast');
+        Log::spy();
+
+        // Nobody runs mybeast:logs-ship here: a request's own short round is all there is, and one of them fails.
+        $channel->info('one');
+        app(Shipper::class)->shipSoon();
+        $this->assertSame(1, $calls);
+
+        // The service is back a moment later. Nobody knows, and for 90 seconds no request tries: it could be the one
+        // that waits on a service that is away.
+        $up = true;
+        $channel->info('two');
+        $this->lastTried(secondsAgo: 80);
+        app(Shipper::class)->shipSoon();
+        $this->assertSame(1, $calls);
+        $this->assertCount(2, $this->spooled());
+
+        // Then one does, and everything goes, in order.
+        $this->lastTried(secondsAgo: 90);
+        app(Shipper::class)->shipSoon();
+        $this->assertSame(['one', 'two'], $stored);
+        $this->assertSame([], $this->spooled());
+        $this->assertArrayNotHasKey('failing_since', Logs::spool()->state());
+        Log::shouldHaveReceived('info')->with('My Beast logs: the service takes lines again', \Mockery::any())->once();
+
+        // And from here on every two seconds again.
+        $channel->info('three');
+        $this->lastTried(secondsAgo: 2);
+        app(Shipper::class)->shipSoon();
+        $this->assertSame(['one', 'two', 'three'], $stored);
+    }
+
+    public function test_while_the_service_stays_away_one_request_in_90_seconds_tries_for_two_at_most(): void
+    {
+        $timeouts = [];
+        Http::fake(['logs.example.test/*' => function (Request $request, array $options) use (&$timeouts) {
+            $timeouts[] = [$options['timeout'], $options['connect_timeout']];
+
+            throw new ConnectionException('Connection timed out');
+        }]);
+        $channel = Log::channel('mybeast');
+        Log::spy();
+
+        for ($quiet = 1; $quiet <= 3; $quiet++) {
+            for ($request = 1; $request <= 20; $request++) {
+                $channel->info("request {$quiet}-{$request}");
+                app(Shipper::class)->shipSoon();
+            }
+
+            $this->lastTried(secondsAgo: 90);
+        }
+
+        $this->assertSame([[2, 1], [2, 1], [2, 1]], $timeouts);
+        $this->assertCount(60, $this->spooled());
+        Log::shouldHaveReceived('warning')->with('My Beast logs: lines wait in the spool, the service did not take them', \Mockery::any())->once();
+    }
+
+    public function test_where_the_scheduler_tries_a_request_does_not(): void
+    {
+        Http::fake(['logs.example.test/*' => Http::response(['message' => 'upstream away'], 503)]);
+
+        Log::info('one');
+        $this->artisan('mybeast:logs-ship')->assertFailed();
+
+        // Every 10 seconds as it comes, every 60 at the slowest - and a round starts a moment late now and then.
+        foreach ([10, 60, 65] as $secondsAgo) {
+            $this->lastTried($secondsAgo);
+            Log::info('two');
+            app(Shipper::class)->shipSoon();
+        }
+
+        Http::assertSentCount(1);
+    }
+
+    public function test_a_long_round_that_fails_at_its_end_was_a_try_until_then(): void
+    {
+        Http::fake(['logs.example.test/*' => function () {
+            // Many batches went before this one: the round began two minutes ago.
+            $this->lastTried(secondsAgo: 120);
+
+            return Http::response(['message' => 'upstream away'], 503);
+        }]);
+
+        Log::info('one');
+        $this->artisan('mybeast:logs-ship')->assertFailed();
+        app(Shipper::class)->shipSoon();
+
+        Http::assertSentCount(1);
+    }
+
+    public function test_on_a_full_disk_too_one_request_in_90_seconds_tries(): void
+    {
+        $calls = 0;
+        Http::fake(['logs.example.test/*' => function () use (&$calls) {
+            $calls++;
+
+            throw new ConnectionException('Connection timed out');
+        }]);
+        Log::channel('mybeast')->info('one');
+        Log::spy();
+        // Not a byte is left for the notes in state.json. The lock's own time still changes.
+        mkdir($this->spool.'/state.json');
+
+        for ($request = 1; $request <= 20; $request++) {
+            app(Shipper::class)->shipSoon();
+        }
+        touch($this->spool.'/ship.lock', time() - 80);
+        app(Shipper::class)->shipSoon();
+        $this->assertSame(1, $calls);
+
+        touch($this->spool.'/ship.lock', time() - 90);
+        app(Shipper::class)->shipSoon();
+        app(Shipper::class)->shipSoon();
+        $this->assertSame(2, $calls);
+    }
+
+    public function test_a_clock_set_back_does_not_stop_the_sending(): void
+    {
+        Http::fake(['logs.example.test/*' => Http::response(['accepted' => 1, 'duplicates' => 0, 'refused' => []], 202)]);
+
+        Log::info('one');
+        $this->lastTried(secondsAgo: -86_400);
+        app(Shipper::class)->shipSoon();
+
+        $this->assertSame([], $this->spooled());
+    }
+
+    public function test_a_request_that_logs_nothing_sends_what_others_left(): void
+    {
+        Http::fake(['logs.example.test/*' => Http::response(['accepted' => 1, 'duplicates' => 0, 'refused' => []], 202)]);
+
+        Log::info('the last line before a quiet night');
+        $this->nextRequest();
+        app(Shipper::class)->shipSoon();
+        $this->assertSame([], $this->spooled());
+
+        // Nothing waits any more: no call, and no round either.
+        $this->lastTried(secondsAgo: 90);
+        app(Shipper::class)->shipSoon();
+        Http::assertSentCount(1);
+        $this->assertLessThanOrEqual(time() - 90, Logs::spool()->state()['last_try']);
+    }
+
+    public function test_without_a_scheduler_the_spool_keeps_to_its_cap_and_empties_again(): void
+    {
+        $up = false;
+        $this->smallSpool(function (Request $request) use (&$up) {
+            if (! $up) {
+                throw new ConnectionException('Connection refused');
+            }
+
+            return Http::response(['accepted' => count(self::sentLines($request)), 'duplicates' => 0, 'refused' => []], 202);
+        });
+
+        // 2.4 MB of lines for a spool of 1 MB; a request's short round is all that ever runs.
+        $this->write(2000, fn () => app(Shipper::class)->shipSoon());
+
+        $this->assertNotNull(Logs::spool()->fullSince());
+        $this->assertLessThan(1.2 * 1024 * 1024, Logs::spool()->waitingBytes());
+
+        // The service is back. A full spool takes no line, so no request has written one: it goes all the same.
+        $up = true;
+        $this->nextRequest();
+        $this->lastTried(secondsAgo: 90);
+        app(Shipper::class)->shipSoon();
+        $this->assertNull(Logs::spool()->fullSince());
+        $this->assertStringContainsString('the spool was full from', $this->spooled()[count($this->spooled()) - 1]['message']);
+
+        $this->nextRequest();
+        Log::info('kept again');
+        $this->lastTried(secondsAgo: 2);
+        app(Shipper::class)->shipSoon();
+        $this->assertSame([], $this->spooled());
+        $this->assertSame('kept again', self::sentLines(Http::recorded()->last()[0])[count(self::sentLines(Http::recorded()->last()[0])) - 1]['message']);
+    }
+
+    public function test_a_long_round_makes_room_with_every_batch_and_no_writer_closes_it_meanwhile(): void
+    {
+        $kept = [];
+        $this->smallSpool(function (Request $request) use (&$kept) {
+            if (count($kept) < 2) {
+                // Another process writes two lines while this round sends - at the moment when the note of how much of
+                // the file has gone is being written: to it all of the file still waits.
+                $file = Logs::spool()->readyFiles()[0];
+                $note = @file_get_contents($file.'.offset');
+                file_put_contents($file.'.offset', '');
+                $other = new Spool(Logs::spool()->directory(), 1024 * 1024);
+                $kept[] = [$other->append('{"message":"meanwhile"}'), $other->append('{"message":"meanwhile"}')];
+                file_put_contents($file.'.offset', (string) $note);
+            }
+
+            return Http::response(['accepted' => count(self::sentLines($request)), 'duplicates' => 0, 'refused' => []], 202);
+        });
+        config(['mybeast-logs.batch_size' => 50]);
+        $this->nextRequest();
+        $this->write(200, kilobytes: 12);
+        $this->assertNotNull(Logs::spool()->fullSince());
+
+        $this->artisan('mybeast:logs-ship')->assertSuccessful();
+
+        // Full before the first batch; after it there is room, and nobody says otherwise.
+        $this->assertSame([[false, false], [true, true]], $kept);
+        $this->assertNull(Logs::spool()->fullSince());
+        $this->assertSame([], $this->spooled());
+    }
+
+    public function test_a_long_round_keeps_to_the_cap_as_well(): void
+    {
+        // The app writes twice what goes with a batch: 0.6 MB leave, 1.2 MB come.
+        $this->smallSpool(function (Request $request) {
+            $this->write(100, kilobytes: 12);
+
+            return Http::response(['accepted' => count(self::sentLines($request)), 'duplicates' => 0, 'refused' => []], 202);
+        });
+        config(['mybeast-logs.batch_size' => 50]);
+        $this->nextRequest();
+        $this->write(50, kilobytes: 12);
+
+        app(Shipper::class)->ship(maxBatches: 8);
+
+        $this->assertLessThan(2.4 * 1024 * 1024, Logs::spool()->waitingBytes());
+    }
+
+    public function test_a_full_spool_whose_files_were_deleted_by_hand_opens_again(): void
+    {
+        Http::fake();
+        Log::info('one');
+        file_put_contents($this->spool.'/.full', (string) (time() - 3600));
+        unlink($this->spool.'/current.ndjson');
+
+        app(Shipper::class)->shipSoon();
+
+        $this->assertNull(Logs::spool()->fullSince());
+        Http::assertNothingSent();
+    }
+
+    public function test_the_spool_keeps_to_its_cap_where_nobody_sends_at_all(): void
+    {
+        // MYBEAST_LOGS_SHIP_AFTER_RESPONSE=false and a scheduler that died, or one command that runs for weeks.
+        $this->smallSpool(fn () => Http::response(['accepted' => 1, 'duplicates' => 0, 'refused' => []], 202));
+
+        $this->write(2000);
+
+        $this->assertNotNull(Logs::spool()->fullSince());
+        $this->assertLessThan(1.2 * 1024 * 1024, Logs::spool()->waitingBytes());
+        Http::assertNothingSent();
+    }
+
+    /** So many lines, straight into the spool: what the channel makes of a line is not the matter here. */
+    private function write(int $lines, ?\Closure $afterEach = null, float $kilobytes = 1.2): void
+    {
+        for ($i = 0; $i < $lines; $i++) {
+            Logs::spool()->append((string) json_encode(['message' => $i.' '.str_repeat('a few word', (int) ($kilobytes * 100))]));
+            $afterEach === null || $afterEach();
+        }
+    }
+
+    /** A spool of 1 MB (spool_max_mb) and what the service answers. */
+    private function smallSpool(\Closure $service): void
+    {
+        config(['mybeast-logs.spool_max_mb' => 1]);
+        $this->nextRequest();
+        Http::fake(['logs.example.test/*' => $service]);
+    }
+
+    /** The next request is another process under PHP-FPM: it has written nothing yet. */
+    private function nextRequest(): void
+    {
+        $this->app->forgetInstance(Spool::class);
+        $this->app->forgetInstance(Shipper::class);
+        $this->app->forgetInstance('log');
+        Log::clearResolvedInstances();
+    }
+
+    /** The SDK goes by the server's clock: the last round moves back in its notes. */
+    private function lastTried(int $secondsAgo): void
+    {
+        $spool = Logs::spool();
+        $spool->saveState(['last_try' => time() - $secondsAgo] + $spool->state());
+    }
+
     public function test_one_sender_at_a_time(): void
     {
         Http::fake();

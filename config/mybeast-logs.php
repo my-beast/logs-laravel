@@ -43,8 +43,8 @@ return [
     'batch_size' => 500,
 
     // The scheduler sends the spool this often: 1, 2, 5, 10, 15, 20, 30 or 60 seconds (needs `schedule:run` from cron,
-    // or `schedule:work`). Right after a response or a job the request's own process sends too, at most every 2 seconds
-    // and never while the service is failing - set false to leave every send to the scheduler.
+    // or `schedule:work`). Right after a response or a job the request's own process sends too, at most every 2 seconds,
+    // and while the service is failing only when nobody has tried for 90 - set false to leave every send to the scheduler.
     'ship_every_seconds' => (int) env('MYBEAST_LOGS_SHIP_EVERY', 10),
     'ship_after_response' => (bool) env('MYBEAST_LOGS_SHIP_AFTER_RESPONSE', true),
 

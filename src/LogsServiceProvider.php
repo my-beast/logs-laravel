@@ -222,7 +222,7 @@ final class LogsServiceProvider extends ServiceProvider
         try {
             $this->app->make(Shipper::class)->shipSoon();
         } catch (Throwable) {
-            // The scheduler's round will get it.
+            // The next round will get it.
         }
     }
 }
