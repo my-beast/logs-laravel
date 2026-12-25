@@ -14,6 +14,11 @@
   not at the end of a long round. **If more waits on your server than `spool_max_mb`** (`mybeast:logs-status` says how
   much), new lines aren't kept until the old ones have gone: run `mybeast:logs-ship` after the update until nothing
   waits.
+- **Lines the service refuses are one warning for each reason, not one for each line.** After two weeks without the
+  service a whole spool can be older than its environment keeps lines, and your app's own log had a warning for every
+  line of it. A warning now counts them and names the first ten: `My Beast logs: the service refused 1200 line(s); they
+  were dropped`, with `reason` and `ids`. It said `the service refused a line`, with `id` and `reason`: change a search
+  or an alert of yours that looks for it.
 - **A UUID stays whole.** No pattern of the SDK takes a part of one now, in a line's message or its context. A random
   one whose first group is a 0 and seven digits (1 in 430) left as `[phone]-f2c2-…`, and an upper-case one whose last
   group begins with two letters A-F and two digits (1 in 18) as `…-[iban]`. An e-mail address or a bearer token made

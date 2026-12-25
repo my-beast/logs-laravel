@@ -261,7 +261,43 @@ final class ShipTest extends TestCase
 
         $this->artisan('mybeast:logs-ship')->expectsOutputToContain('The service refused 1.')->assertSuccessful();
         $this->assertSame([], $this->spooled());
-        Log::shouldHaveReceived('warning')->with('My Beast logs: the service refused a line', ['id' => 'x', 'reason' => 'at: older than the 14 days this environment keeps lines'])->once();
+        Log::shouldHaveReceived('warning')->with('My Beast logs: the service refused 1 line(s); they were dropped', ['reason' => 'at: older than the 14 days this environment keeps lines', 'ids' => ['x']])->once();
+    }
+
+    public function test_a_whole_spool_that_is_too_old_is_one_warning_not_one_a_line(): void
+    {
+        // Two weeks without the service: what waited is older than its environment keeps lines - all but the newest.
+        $old = 'at: older than the 14 days this environment keeps lines';
+        Http::fake(['logs.example.test/*' => function (Request $request) use ($old) {
+            $refused = [];
+
+            foreach (self::sentLines($request) as $line) {
+                if ($line['message'] !== 'new') {
+                    // A reason that is no text is none of today's service: it must not stop the sending of one to come.
+                    $refused[] = ['id' => $line['id'], 'reason' => ['old' => $old, 'odd' => 'level', 'later' => ['code' => 'age']][$line['message']]];
+                }
+            }
+
+            return Http::response(['accepted' => count(self::sentLines($request)) - count($refused), 'duplicates' => 0, 'refused' => $refused], 202);
+        }]);
+
+        $ids = [];
+        for ($i = 0; $i < 1200; $i++) {
+            Logs::spool()->append((string) json_encode(['id' => $ids[] = "line-{$i}", 'message' => 'old']));
+        }
+        Logs::spool()->append((string) json_encode(['id' => 'odd-1', 'message' => 'odd']));
+        Logs::spool()->append((string) json_encode(['id' => 'later-1', 'message' => 'later']));
+        Logs::spool()->append((string) json_encode(['id' => 'new-1', 'message' => 'new']));
+        Log::spy();
+
+        $this->artisan('mybeast:logs-ship')->expectsOutputToContain('Sent 1 line(s). The service refused 1202.')->assertSuccessful();
+
+        Http::assertSentCount(3);
+        $this->assertSame([], $this->spooled());
+        Log::shouldHaveReceived('warning')->times(3);
+        Log::shouldHaveReceived('warning')->with('My Beast logs: the service refused 1200 line(s); they were dropped', ['reason' => $old, 'ids' => array_slice($ids, 0, 10)])->once();
+        Log::shouldHaveReceived('warning')->with('My Beast logs: the service refused 1 line(s); they were dropped', ['reason' => 'level', 'ids' => ['odd-1']])->once();
+        Log::shouldHaveReceived('warning')->with('My Beast logs: the service refused 1 line(s); they were dropped', ['reason' => '{"code":"age"}', 'ids' => ['later-1']])->once();
     }
 
     public function test_past_the_months_limit_lines_are_dropped_and_said_once_a_month(): void
@@ -288,8 +324,8 @@ final class ShipTest extends TestCase
         // refused for a reason of its own still has its warning.
         $this->assertSame([], $this->spooled());
         Log::shouldHaveReceived('warning')->with("My Beast logs: the project has used up this month's lines; the service drops the rest until the 1st (UTC).", ['dropped' => 2])->once();
-        Log::shouldHaveReceived('warning')->with('My Beast logs: the service refused a line', ['id' => 'd', 'reason' => 'level'])->once();
-        Log::shouldNotHaveReceived('warning', ['My Beast logs: the service refused a line', ['id' => 'a', 'reason' => 'monthly-limit']]);
+        Log::shouldHaveReceived('warning')->with('My Beast logs: the service refused 1 line(s); they were dropped', ['reason' => 'level', 'ids' => ['d']])->once();
+        Log::shouldHaveReceived('warning')->twice();
 
         $channel->info('five');
         Logs::ship();

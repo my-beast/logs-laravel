@@ -17,9 +17,10 @@ use Throwable;
  * when nobody has tried for 90 seconds: where the scheduler runs that is never, so no request waits on a service that
  * is away, and where none runs a request now and then finds out that it is back.
  *
- * What the service will never take is not retried for ever: lines it refuses one by one are dropped with a warning;
- * a body it refuses whole (422) is set aside in failed/. A batch that is too big (413) goes again in halves. Lines
- * refused because the project's month is used up are dropped too, and said once a month (monthLimit()).
+ * What the service will never take is not retried for ever: lines it refuses one by one are dropped, with one warning
+ * a round for each reason; a body it refuses whole (422) is set aside in failed/. A batch that is too big (413) goes
+ * again in halves. Lines refused because the project's month is used up are dropped too, and said once a month
+ * (monthLimit()).
  */
 final readonly class Shipper
 {
@@ -29,6 +30,9 @@ final readonly class Shipper
     private const AGAIN_AFTER_SECONDS = 90;
 
     private const MAX_BATCH_BYTES = 4 * 1024 * 1024;
+
+    /** Refused lines a warning names by their ids; it counts them all. */
+    private const NAMED = 10;
 
     /** @param  Closure(string, string): string  $notice  makes the spool's own line ("the spool was full …") */
     public function __construct(
@@ -82,6 +86,7 @@ final readonly class Shipper
 
             $sent = 0;
             $refused = 0;
+            $why = [];
             $size = $this->batchSize;
             $error = null;
 
@@ -123,7 +128,8 @@ final readonly class Shipper
                 }
 
                 foreach ($this->monthLimit($answer) as $line) {
-                    Log::warning('My Beast logs: the service refused a line', $line);
+                    $reason = $line['reason'] ?? '';
+                    $why[is_scalar($reason) ? (string) $reason : (string) json_encode($reason)][] = $line['id'] ?? null;
                 }
 
                 $sent += $answer['accepted'] + $answer['duplicates'];
@@ -134,11 +140,28 @@ final readonly class Shipper
                 $this->cap();
             }
 
+            $this->sayRefused($why);
             $this->remember($error, $sent);
             $this->cap();
 
             return new ShipResult($sent, $refused, $this->spool->waitingBytes(), $error);
         }) ?? ShipResult::busy();
+    }
+
+    /**
+     * One warning for each reason, not one for each line: after a long outage a whole spool can be older than its
+     * environment keeps lines, and that would be a line in the host's log for every line the app wrote.
+     *
+     * @param  array<string, list<string|null>>  $why  the ids of the lines refused in this round, by the reason
+     */
+    private function sayRefused(array $why): void
+    {
+        foreach ($why as $reason => $ids) {
+            Log::warning('My Beast logs: the service refused '.count($ids).' line(s); they were dropped', [
+                'reason' => (string) $reason,
+                'ids' => array_slice(array_values(array_filter($ids, 'is_string')), 0, self::NAMED),
+            ]);
+        }
     }
 
     /** Since when it fails and why - said once when it starts and once when it ends, not on every round. */
