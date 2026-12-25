@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.2 - 2026-12-25
 
 - **Lines go again without a scheduler.** Where Laravel's scheduler doesn't run, one failed call stopped the sending
   for good: the short round after a response or a job never tried again while the service had failed, and only
