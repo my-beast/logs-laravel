@@ -14,6 +14,8 @@
   not at the end of a long round. **If more waits on your server than `spool_max_mb`** (`mybeast:logs-status` says how
   much), new lines aren't kept until the old ones have gone: run `mybeast:logs-ship` after the update until nothing
   waits.
+- **A full disk doesn't hold the spool.** With no block left for the note of how far it got, a round sent the same first
+  batch again and again, and its file never went.
 - **Lines the service refuses are one warning for each reason, not one for each line.** After two weeks without the
   service a whole spool can be older than its environment keeps lines, and your app's own log had a warning for every
   line of it. A warning now counts them and names the first ten: `My Beast logs: the service refused 1200 line(s); they

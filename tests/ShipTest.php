@@ -608,6 +608,29 @@ final class ShipTest extends TestCase
         $this->assertLessThan(2.4 * 1024 * 1024, Logs::spool()->waitingBytes());
     }
 
+    public function test_a_full_disk_does_not_send_the_same_lines_again_and_again(): void
+    {
+        $sent = [];
+        Http::fake(['logs.example.test/*' => function (Request $request) use (&$sent) {
+            $sent = [...$sent, ...array_column($lines = self::sentLines($request), 'message')];
+
+            return Http::response(['accepted' => count($lines), 'duplicates' => 0, 'refused' => []], 202);
+        }]);
+        config(['mybeast-logs.batch_size' => 2]);
+        $this->nextRequest();
+        foreach (['one', 'two', 'three', 'four', 'five'] as $message) {
+            Log::info($message);
+        }
+        // No place for the note of how far a round got in a file.
+        Logs::spool()->rotate();
+        mkdir(Logs::spool()->readyFiles()[0].'.offset');
+
+        $this->artisan('mybeast:logs-ship')->assertSuccessful();
+
+        $this->assertSame(['one', 'two', 'three', 'four', 'five'], $sent);
+        $this->assertSame([], Logs::spool()->readyFiles());
+    }
+
     public function test_a_full_spool_whose_files_were_deleted_by_hand_opens_again(): void
     {
         Http::fake();

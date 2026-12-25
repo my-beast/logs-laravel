@@ -28,6 +28,9 @@ final class Spool
 
     private int $appended = 0;
 
+    /** @var array<string, int> how far this process got in each ready file: a full disk takes no note of it */
+    private array $gone = [];
+
     public function __construct(
         private readonly string $directory,
         private readonly int $maxBytes,
@@ -204,12 +207,14 @@ final class Spool
     /** The service has everything of $file up to $offset. */
     public function advance(string $file, int $offset): void
     {
+        $this->gone[$file] = $offset;
         @file_put_contents($file.'.offset', (string) $offset);
     }
 
     /** The service has all of $file. */
     public function done(string $file): void
     {
+        unset($this->gone[$file]);
         @unlink($file);
         @unlink($file.'.offset');
     }
@@ -311,7 +316,7 @@ final class Spool
 
     private function offset(string $file): int
     {
-        return (int) @file_get_contents($file.'.offset');
+        return max($this->gone[$file] ?? 0, (int) @file_get_contents($file.'.offset'));
     }
 
     private function ensure(): bool
