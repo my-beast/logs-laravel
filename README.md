@@ -67,6 +67,10 @@ digits may look like a phone number. The service scrubs again on arrival. Your o
 Logs::scrubUsing(fn (string $text): string => PersonalIdentityCode::maskIn($text));
 ```
 
+If one of yours fails (it throws, or gives no string), the line is kept with `[scrub-rule-failed]` in that text's place,
+never the text as it was, and your app's other log channels get an error that says which one it was and why, at most once
+an hour.
+
 ## What each line carries
 
 The environment, release (`MYBEAST_LOGS_RELEASE`, else the git commit), host, channel, and the **request id**: the

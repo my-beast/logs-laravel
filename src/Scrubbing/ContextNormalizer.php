@@ -98,11 +98,31 @@ final class ContextNormalizer
                 break;
             }
 
-            $key = is_string($key) ? Scrubber::text($key) : $key;
-            $out[$key] = is_string($key) && Scrubber::secretKey($key) ? '[redacted]' : $this->value($item, $depth);
+            // PSR-3's own name for an exception: nobody's, and what a line that is cut down keeps.
+            $name = is_string($key) && $key !== 'exception' ? Scrubber::text($key) : $key;
+            // By the name as the host's own rules were shown it as well: one that fails on it says nothing of the value.
+            $secret = is_string($key) && (Scrubber::secretKey($name) || ($name !== $key && Scrubber::secretKey(Scrubber::builtIn($key))));
+            $out[array_key_exists($name, $out) ? self::unlike($out, $name) : $name] = $secret ? '[redacted]' : $this->value($item, $depth);
         }
 
         return $out;
+    }
+
+    /**
+     * The next name that is free: two that read the same once they are scrubbed ("[email]", or a rule's marker) are two
+     * facts still, and one would take the other's place.
+     *
+     * @param  array<mixed>  $taken
+     */
+    private static function unlike(array $taken, int|string $name): string
+    {
+        $n = 2;
+
+        while (array_key_exists("{$name} {$n}", $taken)) {
+            $n++;
+        }
+
+        return "{$name} {$n}";
     }
 
     /** @return array<string, mixed> */

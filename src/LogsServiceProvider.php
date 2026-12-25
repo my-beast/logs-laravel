@@ -6,6 +6,7 @@ namespace MyBeast\Logs\Laravel;
 
 use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Console\Scheduling\Schedule;
+use Illuminate\Contracts\Debug\ExceptionHandler;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Http\Kernel as HttpKernel;
 use Illuminate\Http\Request;
@@ -15,6 +16,7 @@ use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Routing\Events\RouteMatched;
 use Illuminate\Support\Facades\Event;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\ServiceProvider;
 use Monolog\Handler\NullHandler;
 use Monolog\Logger;
@@ -27,6 +29,7 @@ use MyBeast\Logs\Laravel\Scope\Release;
 use MyBeast\Logs\Laravel\Scope\Scope;
 use MyBeast\Logs\Laravel\Scrubbing\ContextNormalizer;
 use MyBeast\Logs\Laravel\Scrubbing\Scrubber;
+use MyBeast\Logs\Laravel\Scrubbing\ScrubRules;
 use MyBeast\Logs\Laravel\Spool\Spool;
 use MyBeast\Logs\Laravel\Transport\ServiceClient;
 use MyBeast\Logs\Laravel\Transport\Shipper;
@@ -53,7 +56,7 @@ final class LogsServiceProvider extends ServiceProvider
 
         // The host's scrub rules live in a static list (Scrubber runs where the container may be gone): each app starts
         // it empty, so a test suite booting thousands of apps does not pile them up.
-        Scrubber::forget();
+        ScrubRules::forget(static fn (string $why) => self::sayOnceAnHour('scrub-rule', 'My Beast logs: '.$why));
 
         $config = fn (): array => (array) $this->app['config']->get('mybeast-logs', []);
 
@@ -119,6 +122,13 @@ final class LogsServiceProvider extends ServiceProvider
             return;
         }
 
+        // Asked by its method, not by its class: in artisan, Collision wraps the handler and passes reportable() on.
+        $this->callAfterResolving(ExceptionHandler::class, function (object $handler): void {
+            if (method_exists($handler, 'reportable')) {
+                $handler->reportable(static fn (Throwable $e) => ScrubRules::errorReported());
+            }
+        });
+
         $this->callAfterResolving(HttpKernel::class, function (HttpKernel $kernel): void {
             if (method_exists($kernel, 'prependMiddleware')) {
                 $kernel->prependMiddleware(AssignRequestId::class);
@@ -175,6 +185,32 @@ final class LogsServiceProvider extends ServiceProvider
         $name = trim((string) preg_replace('/[^a-z0-9_-]+/', '-', strtolower($name)), '-');
 
         return $name === '' ? 'production' : substr($name, 0, 32);
+    }
+
+    /**
+     * A line for the host's other channels that every request would repeat: at most once an hour, by a marker beside the
+     * spool. Where none can be kept nothing is said: no line leaves from there either. It throws where the log does;
+     * ScrubRules minds that.
+     */
+    private static function sayOnceAnHour(string $name, string $message): void
+    {
+        $marker = rtrim((string) config('mybeast-logs.spool_path'), '/').'/.said-'.$name;
+
+        if (is_file($marker) && filemtime($marker) > time() - 3600) {
+            return;
+        }
+
+        @mkdir(dirname($marker), 0750, true);
+
+        // Another user's file (an artisan command of root's) can be replaced here, not touched.
+        if (! @touch($marker) && ! (@unlink($marker) && @touch($marker))) {
+            return;
+        }
+
+        // Said while another line is written, which may stand inside a third: Monolog takes the next one for a loop and
+        // drops it. A logger of its own over the same handlers counts anew.
+        $log = Log::getLogger();
+        ($log instanceof Logger ? new Logger($log->getName(), $log->getHandlers()) : $log)->error($message);
     }
 
     private function shipQuietly(): void

@@ -12,7 +12,8 @@ use Closure;
  * patterns again on arrival (service/app/Logs/Support/Scrubber.php - keep the two the same; the patterns are
  * errors/laravel's).
  *
- * A host adds its own: config('mybeast-logs.scrub') patterns, and Logs::scrubUsing(fn (string $text): string => …).
+ * A host adds its own: config('mybeast-logs.scrub') patterns, and Logs::scrubUsing(fn (string $text): string => …)
+ * (ScrubRules).
  *
  * A UUID is an id, nobody's: none of these patterns takes a part of one, though its digits may look like a phone
  * number. The host's own patterns and rules may still take a whole one.
@@ -38,45 +39,35 @@ final class Scrubber
     /** A key naming one of these (any case, - or _) keeps no value at all, whatever it holds. */
     private const SECRET_KEYS = ['password', 'passwd', 'secret', 'token', 'api_key', 'apikey', 'authorization', 'cookie', 'private_key', 'card_number', 'cvv', 'cvc'];
 
-    /** @var array<string, string> the host's patterns (config) */
-    private static array $patterns = [];
-
-    /** @var list<Closure(string): string> the host's rules (Logs::scrubUsing) */
-    private static array $rules = [];
-
     /** @param  array<string, string>  $patterns  regex => replacement; one that does not compile is left out */
     public static function usePatterns(array $patterns): void
     {
-        self::$patterns = array_filter($patterns, fn (mixed $replacement, mixed $pattern): bool => is_string($pattern)
-            && is_string($replacement) && @preg_match($pattern, '') !== false, ARRAY_FILTER_USE_BOTH);
+        ScrubRules::usePatterns($patterns);
     }
 
     /** @param  Closure(string): string  $rule */
     public static function extend(Closure $rule): void
     {
-        self::$rules[] = $rule;
+        ScrubRules::add($rule);
     }
 
     public static function forget(): void
     {
-        self::$patterns = [];
-        self::$rules = [];
+        ScrubRules::forget();
     }
 
     public static function text(string $text): string
+    {
+        return ScrubRules::ask(self::builtIn($text));
+    }
+
+    /** As text(), before the host's own patterns and rules are asked. */
+    public static function builtIn(string $text): string
     {
         $ids = preg_match(self::UUID, $text) === 1;
 
         foreach (self::PATTERNS as $pattern => $replacement) {
             $text = $ids ? self::sparingIds($pattern, $replacement, $text) : (string) preg_replace($pattern, $replacement, $text);
-        }
-
-        foreach (self::$patterns as $pattern => $replacement) {
-            $text = (string) preg_replace($pattern, $replacement, $text);
-        }
-
-        foreach (self::$rules as $rule) {
-            $text = (string) $rule($text);
         }
 
         return $text;

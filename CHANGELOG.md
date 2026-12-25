@@ -7,6 +7,15 @@
   group begins with two letters A-F and two digits (1 in 18) as `…-[iban]`. An e-mail address or a bearer token made
   of one still goes, and your own patterns (`mybeast-logs.scrub`) and rules (`Logs::scrubUsing`) see the UUID whole:
   they may still take it.
+- **A scrub rule of yours that fails costs no line.** When a rule given to `Logs::scrubUsing` threw, or one that says it
+  returns a string gave null, the line was lost and nothing said so; any other rule that gave null, and a pattern of
+  `mybeast-logs.scrub` that gave up, left an empty text. Now the line is kept with `[scrub-rule-failed]` in that text's
+  place, never the text as it was, and your app's other channels get an error that says which rule or pattern it was and
+  why, at most once an hour: `My Beast logs: a scrub rule of this app failed …`. A character cut in half reaches your
+  rules and patterns as `?`, so one with `/u` works on it. A rule that waits for something that is away isn't asked
+  again for ten seconds, and one that reports an error itself, as `rescue()` does, counts as failed.
+- **Two names that read the same once scrubbed are kept apart.** Of a context by e-mail address only the last entry was
+  left, under `[email]`; the ones after the first are `[email] 2`, `[email] 3` now.
 
 ## 0.1.1 - 2026-12-02
 
